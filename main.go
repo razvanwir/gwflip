@@ -1,0 +1,177 @@
+// gwflip watches the default gateway and logs every change.
+//
+// Usage:
+//
+//	gwflip [once] [--format text|json]
+//	gwflip watch [--interval 5s] [--duration 10m] [--log gwflip.jsonl]
+//	             [--format text|jsonl] [--flip-count 3] [--flip-window 5m]
+//	gwflip report --log gwflip.jsonl
+//	gwflip --report gwflip.jsonl
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"time"
+)
+
+const version = "0.1.0"
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "gwflip:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		return runOnce(nil, stdout)
+	}
+	switch args[0] {
+	case "once":
+		return runOnce(args[1:], stdout)
+	case "watch":
+		return runWatchCmd(args[1:], stdout)
+	case "report":
+		return runReportCmd(args[1:], stdout)
+	case "--report":
+		if len(args) < 2 {
+			return fmt.Errorf("--report needs a log file path")
+		}
+		return runReport(args[1], stdout)
+	case "--version", "-version", "version":
+		fmt.Fprintf(stdout, "gwflip %s\n", version)
+		return nil
+	case "-h", "--help", "help":
+		usage(stdout)
+		return nil
+	default:
+		// Allow `gwflip --format json` as shorthand for once.
+		if len(args[0]) > 0 && args[0][0] == '-' {
+			return runOnce(args, stdout)
+		}
+		usage(stderr)
+		return fmt.Errorf("unknown command %q", args[0])
+	}
+}
+
+func usage(w io.Writer) {
+	fmt.Fprint(w, `gwflip - watch the default gateway, log every flip
+
+Usage:
+  gwflip [once] [--format text|json]
+      Print the current default gateway and interface, then exit.
+
+  gwflip watch [--interval 5s] [--duration 0] [--log FILE]
+               [--format text|jsonl] [--flip-count 3] [--flip-window 5m]
+      Poll the default route. Log the initial route and every change
+      with a timestamp. Alert when the gateway changes flip-count times
+      inside flip-window. Duration 0 runs until Ctrl+C.
+      Events go to stdout and, with --log, are appended to FILE too.
+
+  gwflip report --log FILE
+  gwflip --report FILE
+      Summarise a log written by watch (JSONL or text).
+
+  gwflip --version
+`)
+}
+
+func runOnce(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("once", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	format := fs.String("format", "text", "output format: text or json")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	r, err := currentRoute()
+	if err != nil {
+		return err
+	}
+	if *format == "json" {
+		data, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, string(data))
+		return nil
+	}
+	if *format != "text" {
+		return fmt.Errorf("unknown format %q (text or json)", *format)
+	}
+	fmt.Fprintf(stdout, "gateway=%s interface=%s metric=%d\n", r.Gateway, r.Interface, r.Metric)
+	return nil
+}
+
+func runWatchCmd(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	interval := fs.Duration("interval", 5*time.Second, "poll interval")
+	duration := fs.Duration("duration", 0, "how long to watch (0 = until Ctrl+C)")
+	logPath := fs.String("log", "", "append events to this file as well as stdout")
+	format := fs.String("format", "text", "event format: text or jsonl")
+	flipCount := fs.Int("flip-count", 3, "changes inside flip-window that raise an alert (0 disables)")
+	flipWindow := fs.Duration("flip-window", 5*time.Minute, "window for flip detection")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *format != "text" && *format != "jsonl" {
+		return fmt.Errorf("unknown format %q (text or jsonl)", *format)
+	}
+	if *flipCount < 0 {
+		return fmt.Errorf("flip-count must be >= 0")
+	}
+
+	writers := []io.Writer{stdout}
+	if *logPath != "" {
+		f, err := os.OpenFile(*logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		writers = append(writers, f)
+	}
+	out := io.MultiWriter(writers...)
+	sink := func(ev Event) error { return writeEvent(out, ev, *format) }
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return runWatch(ctx, currentRoute, *interval, *duration, newDetector(*flipCount, *flipWindow), sink)
+}
+
+func runReportCmd(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("report", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	logPath := fs.String("log", "", "log file to summarise")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	path := *logPath
+	if path == "" && fs.NArg() > 0 {
+		path = fs.Arg(0)
+	}
+	if path == "" {
+		return fmt.Errorf("report needs --log FILE")
+	}
+	return runReport(path, stdout)
+}
+
+func runReport(path string, stdout io.Writer) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	events, skipped, err := parseLog(f)
+	if err != nil {
+		return err
+	}
+	report(stdout, events, skipped)
+	return nil
+}

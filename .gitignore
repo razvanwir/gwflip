@@ -1,0 +1,8 @@
+# Binaries
+/gwflip
+/gwflip.exe
+*.test
+
+# Logs produced while testing
+*.jsonl
+*.log
