@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
@@ -75,11 +75,12 @@ Usage:
       inside flip-window. Duration 0 runs until Ctrl+C.
       Events go to stdout and, with --log, are appended to FILE too.
 
-  gwflip report --log FILE [--format text|json] [--json]
-  gwflip --report FILE [--format text|json] [--json]
+  gwflip report --log FILE [--format text|json] [--json] [--quiet]
+  gwflip --report FILE [--format text|json] [--json] [--quiet]
       Summarise a log written by watch (JSONL or text).
       --format json (or --json) prints a structured summary for scripts
-      and tickets instead of the text report.
+      and tickets instead of the text report. --quiet prints one
+      key=value summary line.
 
   gwflip --version
 `)
@@ -153,6 +154,7 @@ func runReportCmd(args []string, stdout io.Writer) error {
 	logPath := fs.String("log", "", "log file to summarise")
 	format := fs.String("format", "text", "output format: text or json")
 	asJSON := fs.Bool("json", false, "shorthand for --format json")
+	quiet := fs.Bool("quiet", false, "one key=value summary line")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -166,10 +168,13 @@ func runReportCmd(args []string, stdout io.Writer) error {
 	if *asJSON {
 		*format = "json"
 	}
-	return runReport(path, *format, stdout)
+	if *quiet && *format == "json" {
+		return fmt.Errorf("--quiet cannot be combined with --format json")
+	}
+	return runReport(path, *format, *quiet, stdout)
 }
 
-func runReport(path, format string, stdout io.Writer) error {
+func runReport(path, format string, quiet bool, stdout io.Writer) error {
 	if format != "text" && format != "json" {
 		return fmt.Errorf("unknown format %q (text or json)", format)
 	}
@@ -184,6 +189,10 @@ func runReport(path, format string, stdout io.Writer) error {
 	}
 	if format == "json" {
 		return reportJSON(stdout, events, skipped)
+	}
+	if quiet {
+		reportQuiet(stdout, events, skipped)
+		return nil
 	}
 	report(stdout, events, skipped)
 	return nil

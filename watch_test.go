@@ -137,3 +137,22 @@ func TestLogRoundTripAndReport(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectorAlertsDisabledDoesNotTrackChanges(t *testing.T) {
+	d := newDetector(0, 5*time.Minute)
+	t0 := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	d.observe(routeA, t0)
+	for i := 1; i <= 100; i++ {
+		route := routeB
+		if i%2 == 0 {
+			route = routeA
+		}
+		events := d.observe(route, t0.Add(time.Duration(i)*time.Second))
+		if len(events) != 1 || events[0].Type != "change" {
+			t.Fatalf("flip %d: %+v, want one change and no alert", i, events)
+		}
+	}
+	if len(d.changes) != 0 {
+		t.Fatalf("disabled detector tracked %d change timestamps, want 0", len(d.changes))
+	}
+}

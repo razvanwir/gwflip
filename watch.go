@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -75,16 +76,22 @@ func (d *detector) observe(r Route, now time.Time) []Event {
 		PreviousGateway: prev.Gateway, PreviousInterface: prev.Interface,
 	}}
 
+	if d.flipCount <= 0 {
+		// Alerts disabled: do not track change timestamps at all, so a
+		// long watch on a flapping route cannot grow this slice forever.
+		return events
+	}
 	d.changes = append(d.changes, now)
 	cutoff := now.Add(-d.flipWindow)
-	kept := d.changes[:0]
-	for _, t := range d.changes {
-		if t.After(cutoff) {
-			kept = append(kept, t)
-		}
+	// Timestamps are appended in order, so prune with a binary search
+	// instead of scanning the whole window on every change.
+	expired := sort.Search(len(d.changes), func(i int) bool {
+		return d.changes[i].After(cutoff)
+	})
+	if expired > 0 {
+		d.changes = append(d.changes[:0], d.changes[expired:]...)
 	}
-	d.changes = kept
-	if d.flipCount > 0 && len(d.changes) >= d.flipCount {
+	if len(d.changes) >= d.flipCount {
 		events = append(events, Event{
 			Timestamp: now, Type: "alert",
 			Gateway: r.Gateway, Interface: r.Interface,
@@ -150,7 +157,11 @@ func writeEvent(w io.Writer, e Event, format string) error {
 		if err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(w, string(data))
+		// Write the bytes as-is; string(data) would copy the whole line.
+		if _, err := w.Write(data); err != nil {
+			return err
+		}
+		_, err = w.Write([]byte("\n"))
 		return err
 	}
 	_, err := fmt.Fprintln(w, e.Text())
@@ -164,20 +175,23 @@ func parseLog(r io.Reader) (events []Event, skipped int, err error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+		// Work on the scanner's bytes: no string copy per line, and
+		// json.Unmarshal reads the slice directly. Unmarshal copies the
+		// strings it keeps, so reusing the scanner buffer is safe.
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
 			continue
 		}
-		if strings.HasPrefix(line, "{") {
+		if line[0] == '{' {
 			var ev Event
-			if jsonErr := json.Unmarshal([]byte(line), &ev); jsonErr != nil {
+			if jsonErr := json.Unmarshal(line, &ev); jsonErr != nil {
 				skipped++
 				continue
 			}
 			events = append(events, ev)
 			continue
 		}
-		ev, ok := parseTextEvent(line)
+		ev, ok := parseTextEvent(string(line))
 		if !ok {
 			skipped++
 			continue
@@ -338,4 +352,18 @@ func reportJSON(w io.Writer, events []Event, skipped int) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(summarize(events, skipped))
+}
+
+// reportQuiet prints the report as one key=value line, for scripts and
+// a quick glance in a ticket.
+func reportQuiet(w io.Writer, events []Event, skipped int) {
+	summary := summarize(events, skipped)
+	line := fmt.Sprintf("events=%d changes=%d alerts=%d errors=%d skipped=%d",
+		summary.Events, summary.Changes, summary.Alerts, summary.Errors,
+		summary.SkippedLines)
+	if summary.LastGateway != "" {
+		line += fmt.Sprintf(" last_gateway=%s interface=%s",
+			summary.LastGateway, summary.LastInterface)
+	}
+	fmt.Fprintln(w, line)
 }

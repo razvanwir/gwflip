@@ -140,3 +140,29 @@ func TestReportCmdJSONFlags(t *testing.T) {
 		t.Fatal("unknown report format should error")
 	}
 }
+
+func TestReportQuietOneLine(t *testing.T) {
+	var out bytes.Buffer
+	reportQuiet(&out, reportFixtureEvents(), 2)
+	got := strings.TrimSpace(out.String())
+	want := "events=5 changes=3 alerts=1 errors=0 skipped=2 last_gateway=198.51.100.1 interface=wlan0"
+	if got != want {
+		t.Fatalf("quiet report %q, want %q", got, want)
+	}
+	out.Reset()
+	reportQuiet(&out, nil, 0)
+	if got := strings.TrimSpace(out.String()); got != "events=0 changes=0 alerts=0 errors=0 skipped=0" {
+		t.Fatalf("quiet empty report %q", got)
+	}
+}
+
+func TestReportQuietRejectsJSON(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "gwflip.jsonl")
+	if err := os.WriteFile(logPath, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if err := run([]string{"report", "--log", logPath, "--quiet", "--json"}, &out, &errOut); err == nil {
+		t.Fatal("--quiet with --json should error")
+	}
+}

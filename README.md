@@ -46,6 +46,10 @@ gwflip --report gwflip.jsonl
 # Same summary as one structured JSON object, for scripts and tickets
 gwflip report --log gwflip.jsonl --format json
 gwflip report --log gwflip.jsonl --json
+
+# Or one key=value summary line
+gwflip report --log gwflip.jsonl --quiet
+# events=5 changes=3 alerts=1 errors=0 skipped=0 last_gateway=198.51.100.1 interface=wlan0
 ```
 
 Example `once` output:
