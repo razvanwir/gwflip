@@ -5,8 +5,8 @@
 //	gwflip [once] [--format text|json]
 //	gwflip watch [--interval 5s] [--duration 10m] [--log gwflip.jsonl]
 //	             [--format text|jsonl] [--flip-count 3] [--flip-window 5m]
-//	gwflip report --log gwflip.jsonl
-//	gwflip --report gwflip.jsonl
+//	gwflip report --log gwflip.jsonl [--format text|json]
+//	gwflip --report gwflip.jsonl [--json]
 package main
 
 import (
@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
@@ -44,7 +44,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		if len(args) < 2 {
 			return fmt.Errorf("--report needs a log file path")
 		}
-		return runReport(args[1], stdout)
+		return runReportCmd(append([]string{"--log", args[1]}, args[2:]...), stdout)
 	case "--version", "-version", "version":
 		fmt.Fprintf(stdout, "gwflip %s\n", version)
 		return nil
@@ -75,9 +75,11 @@ Usage:
       inside flip-window. Duration 0 runs until Ctrl+C.
       Events go to stdout and, with --log, are appended to FILE too.
 
-  gwflip report --log FILE
-  gwflip --report FILE
+  gwflip report --log FILE [--format text|json] [--json]
+  gwflip --report FILE [--format text|json] [--json]
       Summarise a log written by watch (JSONL or text).
+      --format json (or --json) prints a structured summary for scripts
+      and tickets instead of the text report.
 
   gwflip --version
 `)
@@ -149,6 +151,8 @@ func runReportCmd(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	logPath := fs.String("log", "", "log file to summarise")
+	format := fs.String("format", "text", "output format: text or json")
+	asJSON := fs.Bool("json", false, "shorthand for --format json")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -159,10 +163,16 @@ func runReportCmd(args []string, stdout io.Writer) error {
 	if path == "" {
 		return fmt.Errorf("report needs --log FILE")
 	}
-	return runReport(path, stdout)
+	if *asJSON {
+		*format = "json"
+	}
+	return runReport(path, *format, stdout)
 }
 
-func runReport(path string, stdout io.Writer) error {
+func runReport(path, format string, stdout io.Writer) error {
+	if format != "text" && format != "json" {
+		return fmt.Errorf("unknown format %q (text or json)", format)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -171,6 +181,9 @@ func runReport(path string, stdout io.Writer) error {
 	events, skipped, err := parseLog(f)
 	if err != nil {
 		return err
+	}
+	if format == "json" {
+		return reportJSON(stdout, events, skipped)
 	}
 	report(stdout, events, skipped)
 	return nil

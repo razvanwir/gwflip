@@ -42,6 +42,10 @@ gwflip watch --flip-count 3 --flip-window 5m --log gwflip.jsonl --format jsonl
 # Summarise a log afterwards
 gwflip report --log gwflip.jsonl
 gwflip --report gwflip.jsonl
+
+# Same summary as one structured JSON object, for scripts and tickets
+gwflip report --log gwflip.jsonl --format json
+gwflip report --log gwflip.jsonl --json
 ```
 
 Example `once` output:
@@ -77,6 +81,31 @@ last gateway: 198.51.100.1 via wlan0
 gateways seen:
   192.0.2.1  periods=2  active=5m9s
   198.51.100.1  periods=2  active=31s
+```
+
+The same report with `--format json` (or `--json`), for attaching to a
+ticket or feeding to a script. Durations are whole seconds; the final,
+still-open period contributes no `active_seconds`, since the log does not
+say when it ended. An empty log still yields a valid summary with zero
+counts and `"gateways": []`.
+
+```json
+{
+  "events": 5,
+  "changes": 3,
+  "alerts": 1,
+  "errors": 0,
+  "skipped_lines": 0,
+  "period_start": "2026-12-22T12:00:00Z",
+  "period_end": "2026-12-22T12:05:40Z",
+  "duration_seconds": 340,
+  "last_gateway": "198.51.100.1",
+  "last_interface": "wlan0",
+  "gateways": [
+    {"gateway": "192.0.2.1", "periods": 2, "active_seconds": 309},
+    {"gateway": "198.51.100.1", "periods": 2, "active_seconds": 31}
+  ]
+}
 ```
 
 Notes:

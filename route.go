@@ -31,9 +31,9 @@ var ErrNoDefaultRoute = errors.New("no default route found")
 // Format (tab/space separated):
 //
 //	Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT
-//	eth0  00000000    0102A8C0 0003  0      0   100    00000000 ...
+//	eth0  00000000    010200C0 0003  0      0   100    00000000 ...
 //
-// Addresses are hex, little-endian: 0102A8C0 -> 192.168.2.1.
+// Addresses are hex, little-endian: 010200C0 -> 192.0.2.1.
 func parseProcNetRoute(content string) (Route, error) {
 	var defaults []Route
 	for _, line := range strings.Split(content, "\n") {

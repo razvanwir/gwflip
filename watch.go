@@ -219,18 +219,46 @@ func parseTextEvent(line string) (Event, bool) {
 	return ev, true
 }
 
-// report summarises a parsed log for --report.
-func report(w io.Writer, events []Event, skipped int) {
+// gatewaySummary is one gateway's share of a report: how many separate
+// periods it was the default, and for how long in total. The final,
+// still-open period contributes no active time, since the log does not
+// say when it ended.
+type gatewaySummary struct {
+	Gateway       string `json:"gateway"`
+	Periods       int    `json:"periods"`
+	ActiveSeconds int64  `json:"active_seconds"`
+}
+
+// reportSummary is the structured form of a report, printed by
+// `report --format json`. Durations are whole seconds, matching the
+// text report.
+type reportSummary struct {
+	Events          int              `json:"events"`
+	Changes         int              `json:"changes"`
+	Alerts          int              `json:"alerts"`
+	Errors          int              `json:"errors"`
+	SkippedLines    int              `json:"skipped_lines"`
+	PeriodStart     *time.Time       `json:"period_start,omitempty"`
+	PeriodEnd       *time.Time       `json:"period_end,omitempty"`
+	DurationSeconds int64            `json:"duration_seconds"`
+	LastGateway     string           `json:"last_gateway,omitempty"`
+	LastInterface   string           `json:"last_interface,omitempty"`
+	Gateways        []gatewaySummary `json:"gateways"`
+}
+
+// summarize reduces a parsed log to a reportSummary. Events are sorted
+// by timestamp first, so an appended-to log still summarises in order.
+func summarize(events []Event, skipped int) reportSummary {
+	summary := reportSummary{
+		Events:       len(events),
+		SkippedLines: skipped,
+		Gateways:     []gatewaySummary{},
+	}
 	if len(events) == 0 {
-		fmt.Fprintln(w, "no events in log")
-		if skipped > 0 {
-			fmt.Fprintf(w, "skipped lines: %d\n", skipped)
-		}
-		return
+		return summary
 	}
 	sort.SliceStable(events, func(i, j int) bool { return events[i].Timestamp.Before(events[j].Timestamp) })
 
-	var changes, alerts, errs int
 	gatewayUse := map[string]time.Duration{}
 	gatewaySeen := map[string]int{}
 	var current *Event
@@ -238,11 +266,11 @@ func report(w io.Writer, events []Event, skipped int) {
 		ev := &events[i]
 		switch ev.Type {
 		case "change":
-			changes++
+			summary.Changes++
 		case "alert":
-			alerts++
+			summary.Alerts++
 		case "error":
-			errs++
+			summary.Errors++
 		}
 		if ev.Type == "initial" || ev.Type == "change" {
 			if current != nil {
@@ -253,23 +281,61 @@ func report(w io.Writer, events []Event, skipped int) {
 		}
 	}
 	first, last := events[0], events[len(events)-1]
-	fmt.Fprintf(w, "events: %d (changes: %d, alerts: %d, errors: %d)\n", len(events), changes, alerts, errs)
-	fmt.Fprintf(w, "period: %s -> %s (%s)\n",
-		first.Timestamp.Format(time.RFC3339), last.Timestamp.Format(time.RFC3339),
-		last.Timestamp.Sub(first.Timestamp).Round(time.Second))
+	summary.PeriodStart = &first.Timestamp
+	summary.PeriodEnd = &last.Timestamp
+	summary.DurationSeconds = int64(last.Timestamp.Sub(first.Timestamp).Round(time.Second) / time.Second)
 	if current != nil {
-		fmt.Fprintf(w, "last gateway: %s via %s\n", current.Gateway, current.Interface)
+		summary.LastGateway = current.Gateway
+		summary.LastInterface = current.Interface
 	}
 	gateways := make([]string, 0, len(gatewaySeen))
 	for gw := range gatewaySeen {
 		gateways = append(gateways, gw)
 	}
 	sort.Strings(gateways)
-	fmt.Fprintln(w, "gateways seen:")
 	for _, gw := range gateways {
-		fmt.Fprintf(w, "  %s  periods=%d  active=%s\n", gw, gatewaySeen[gw], gatewayUse[gw].Round(time.Second))
+		summary.Gateways = append(summary.Gateways, gatewaySummary{
+			Gateway:       gw,
+			Periods:       gatewaySeen[gw],
+			ActiveSeconds: int64(gatewayUse[gw].Round(time.Second) / time.Second),
+		})
 	}
-	if skipped > 0 {
-		fmt.Fprintf(w, "skipped lines: %d\n", skipped)
+	return summary
+}
+
+// report summarises a parsed log for --report.
+func report(w io.Writer, events []Event, skipped int) {
+	if len(events) == 0 {
+		fmt.Fprintln(w, "no events in log")
+		if skipped > 0 {
+			fmt.Fprintf(w, "skipped lines: %d\n", skipped)
+		}
+		return
 	}
+	summary := summarize(events, skipped)
+	fmt.Fprintf(w, "events: %d (changes: %d, alerts: %d, errors: %d)\n",
+		summary.Events, summary.Changes, summary.Alerts, summary.Errors)
+	fmt.Fprintf(w, "period: %s -> %s (%s)\n",
+		summary.PeriodStart.Format(time.RFC3339), summary.PeriodEnd.Format(time.RFC3339),
+		time.Duration(summary.DurationSeconds)*time.Second)
+	if summary.LastGateway != "" {
+		fmt.Fprintf(w, "last gateway: %s via %s\n", summary.LastGateway, summary.LastInterface)
+	}
+	fmt.Fprintln(w, "gateways seen:")
+	for _, gw := range summary.Gateways {
+		fmt.Fprintf(w, "  %s  periods=%d  active=%s\n", gw.Gateway, gw.Periods,
+			time.Duration(gw.ActiveSeconds)*time.Second)
+	}
+	if summary.SkippedLines > 0 {
+		fmt.Fprintf(w, "skipped lines: %d\n", summary.SkippedLines)
+	}
+}
+
+// reportJSON prints the same summary as report, as one indented JSON
+// object, for scripts and tickets. An empty log still yields a valid
+// summary with zero counts and an empty gateways list.
+func reportJSON(w io.Writer, events []Event, skipped int) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(summarize(events, skipped))
 }
