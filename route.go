@@ -14,7 +14,7 @@ import (
 type Route struct {
 	Gateway   string `json:"gateway"`
 	Interface string `json:"interface"`
-	Metric    int    `json:"metric,omitempty"`
+	Metric    int    `json:"metric"`
 }
 
 // Same reports whether two routes point at the same gateway/interface.

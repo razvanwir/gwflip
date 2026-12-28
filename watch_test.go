@@ -156,3 +156,59 @@ func TestDetectorAlertsDisabledDoesNotTrackChanges(t *testing.T) {
 		t.Fatalf("disabled detector tracked %d change timestamps, want 0", len(d.changes))
 	}
 }
+
+func TestDetectorAlertFiresOncePerThresholdCrossing(t *testing.T) {
+	d := newDetector(3, 5*time.Minute)
+	t0 := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	d.observe(routeA, t0)
+	alerts := 0
+	for i, r := range []Route{routeB, routeA, routeB, routeA, routeB} {
+		for _, ev := range d.observe(r, t0.Add(time.Duration(i+1)*time.Minute)) {
+			if ev.Type == "alert" {
+				alerts++
+			}
+		}
+	}
+	if alerts != 1 {
+		t.Fatalf("alerts = %d, want exactly 1 for one hot window", alerts)
+	}
+}
+
+func TestRunWatchDedupesConsecutiveErrors(t *testing.T) {
+	calls := 0
+	source := func() (Route, error) {
+		calls++
+		if calls <= 4 {
+			return Route{}, errors.New("no default route found")
+		}
+		return routeA, nil
+	}
+	var events []Event
+	sink := func(ev Event) error { events = append(events, ev); return nil }
+	err := runWatch(context.Background(), source, 5*time.Millisecond, 60*time.Millisecond, newDetector(3, time.Minute), sink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var types []string
+	for _, ev := range events {
+		types = append(types, ev.Type)
+	}
+	if strings.Join(types, ",") != "error,initial" {
+		t.Fatalf("event types %v, want [error initial]", types)
+	}
+}
+
+func TestRunRejectsBadWatchAndExtraArgs(t *testing.T) {
+	var out, errOut bytes.Buffer
+	for _, argv := range [][]string{
+		{"watch", "--duration", "-5s"},
+		{"watch", "--flip-window", "-1s"},
+		{"watch", "--interval", "0s"},
+		{"once", "extra"},
+		{"report", "--log", "x.jsonl", "extra"},
+	} {
+		if err := run(argv, &out, &errOut); err == nil {
+			t.Fatalf("run(%v) should error", argv)
+		}
+	}
+}

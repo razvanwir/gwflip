@@ -91,7 +91,10 @@ func (d *detector) observe(r Route, now time.Time) []Event {
 	if expired > 0 {
 		d.changes = append(d.changes[:0], d.changes[expired:]...)
 	}
-	if len(d.changes) >= d.flipCount {
+	// Alert once when the threshold is reached, not on every later
+	// change while the window stays hot; if the window cools below
+	// the threshold and heats up again, that alerts again.
+	if len(d.changes) == d.flipCount {
 		events = append(events, Event{
 			Timestamp: now, Type: "alert",
 			Gateway: r.Gateway, Interface: r.Interface,
@@ -119,12 +122,21 @@ func runWatch(ctx context.Context, source routeSource, interval, duration time.D
 		defer cancel()
 	}
 
+	lastErr := ""
 	poll := func() error {
 		r, err := source()
 		now := time.Now().UTC()
 		if err != nil {
+			// Log a route-read failure once, not once per poll: a
+			// route that stays gone for an hour at a 5s interval
+			// would otherwise bury the log in identical errors.
+			if err.Error() == lastErr {
+				return nil
+			}
+			lastErr = err.Error()
 			return sink(Event{Timestamp: now, Type: "error", Message: err.Error()})
 		}
+		lastErr = ""
 		for _, ev := range det.observe(r, now) {
 			if err := sink(ev); err != nil {
 				return err

@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const version = "0.3.0"
+const version = "0.3.1"
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
@@ -93,6 +93,9 @@ func runOnce(args []string, stdout io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
 	r, err := currentRoute()
 	if err != nil {
 		return err
@@ -130,6 +133,18 @@ func runWatchCmd(args []string, stdout io.Writer) error {
 	if *flipCount < 0 {
 		return fmt.Errorf("flip-count must be >= 0")
 	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if *duration < 0 {
+		return fmt.Errorf("duration must be >= 0 (0 = until Ctrl+C), got %s", *duration)
+	}
+	if *interval <= 0 {
+		return fmt.Errorf("interval must be positive, got %s", *interval)
+	}
+	if *flipCount > 0 && *flipWindow <= 0 {
+		return fmt.Errorf("flip-window must be positive when flip-count > 0, got %s", *flipWindow)
+	}
 
 	writers := []io.Writer{stdout}
 	if *logPath != "" {
@@ -161,6 +176,9 @@ func runReportCmd(args []string, stdout io.Writer) error {
 	path := *logPath
 	if path == "" && fs.NArg() > 0 {
 		path = fs.Arg(0)
+	}
+	if fs.NArg() > 1 || (*logPath != "" && fs.NArg() > 0) {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(fs.NArg()-1))
 	}
 	if path == "" {
 		return fmt.Errorf("report needs --log FILE")

@@ -115,10 +115,37 @@ counts and `"gateways": []`.
 Notes:
 
 - A metric-only change is not a flip; gateway or interface must change.
-- If the default route disappears mid-watch, an `error` event is logged
-  and watching continues.
-- `--duration 0` (the default) watches until Ctrl+C.
-- `--flip-count 0` disables flip alerts.
+- If the default route disappears mid-watch, one `error` event is
+  logged (not one per poll) and watching continues; when the route
+  comes back, a `change` is logged if it differs from before.
+- `--duration 0` (the default) watches until Ctrl+C. A negative
+  duration or flip window is an error, not "forever".
+- `--flip-count 0` disables flip alerts. An alert fires once when
+  the threshold is reached, not on every later change while the
+  window stays hot.
+
+## Limits and known issues
+
+- IPv4 only, and only the main routing table's `0.0.0.0/0` route.
+  VPNs that install split-default routes (`0.0.0.0/1` +
+  `128.0.0.0/1`) instead of replacing the default are invisible to
+  gwflip, as are policy-routing tables. Known issue, not fixed yet.
+- With several equal-metric default routes (ECMP), gwflip reports
+  the first one; it does not model per-flow gateway selection.
+- On Windows, if `route print` has no default, the `ipconfig`
+  fallback reports the first adapter with a gateway, which may not
+  be the one Windows would actually use. `ipconfig` labels are
+  matched in English, so on a localized Windows the adapter name
+  (and the fallback) may not resolve; the gateway from
+  `route print` still does.
+- `report` on a log that contains several watch sessions appended
+  together attributes the gap between sessions to the last gateway
+  of the earlier session, inflating its `active` time. One log file
+  per watch session gives exact numbers. Known issue.
+- Text logs are lossy for interface names containing spaces
+  (`Ethernet 2`); use `--format jsonl` for logs you will `report` on.
+- The Windows parsers are fixture-tested; gwflip has not yet been
+  run on a live Windows machine.
 
 ## How it reads the route
 
