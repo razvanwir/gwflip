@@ -20,21 +20,35 @@ type Event struct {
 	Interface         string    `json:"interface,omitempty"`
 	PreviousGateway   string    `json:"previous_gateway,omitempty"`
 	PreviousInterface string    `json:"previous_interface,omitempty"`
-	Metric            int       `json:"metric,omitempty"`
-	ChangesInWindow   int       `json:"changes_in_window,omitempty"`
-	Window            string    `json:"window,omitempty"`
-	Message           string    `json:"message,omitempty"`
+	// SplitDefault marks a VPN-style 0.0.0.0/1 + 128.0.0.0/1 default;
+	// omitted for a classic 0.0.0.0/0, keeping old log lines unchanged.
+	SplitDefault         bool   `json:"split_default,omitempty"`
+	PreviousSplitDefault bool   `json:"previous_split_default,omitempty"`
+	Metric               int    `json:"metric,omitempty"`
+	ChangesInWindow      int    `json:"changes_in_window,omitempty"`
+	Window               string `json:"window,omitempty"`
+	Message              string `json:"message,omitempty"`
 }
 
 // Text renders the event as one human-readable log line.
 func (e Event) Text() string {
 	ts := e.Timestamp.Format(time.RFC3339)
+	// split_default=true is appended only for a split-default route,
+	// so classic-default lines keep their exact old shape.
+	split := ""
+	if e.SplitDefault {
+		split = " split_default=true"
+	}
 	switch e.Type {
 	case "initial":
-		return fmt.Sprintf("%s initial gateway=%s interface=%s metric=%d", ts, e.Gateway, e.Interface, e.Metric)
+		return fmt.Sprintf("%s initial gateway=%s interface=%s metric=%d%s", ts, e.Gateway, e.Interface, e.Metric, split)
 	case "change":
-		return fmt.Sprintf("%s change gateway=%s interface=%s previous_gateway=%s previous_interface=%s metric=%d",
-			ts, e.Gateway, e.Interface, e.PreviousGateway, e.PreviousInterface, e.Metric)
+		prevSplit := ""
+		if e.PreviousSplitDefault {
+			prevSplit = " previous_split_default=true"
+		}
+		return fmt.Sprintf("%s change gateway=%s interface=%s previous_gateway=%s previous_interface=%s metric=%d%s%s",
+			ts, e.Gateway, e.Interface, e.PreviousGateway, e.PreviousInterface, e.Metric, split, prevSplit)
 	case "alert":
 		return fmt.Sprintf("%s alert gateway=%s interface=%s changes_in_window=%d window=%s message=%q",
 			ts, e.Gateway, e.Interface, e.ChangesInWindow, e.Window, e.Message)
@@ -63,7 +77,7 @@ func newDetector(flipCount int, flipWindow time.Duration) *detector {
 func (d *detector) observe(r Route, now time.Time) []Event {
 	if d.last == nil {
 		d.last = &r
-		return []Event{{Timestamp: now, Type: "initial", Gateway: r.Gateway, Interface: r.Interface, Metric: r.Metric}}
+		return []Event{{Timestamp: now, Type: "initial", Gateway: r.Gateway, Interface: r.Interface, Metric: r.Metric, SplitDefault: r.SplitDefault}}
 	}
 	if r.Same(*d.last) {
 		return nil
@@ -74,6 +88,7 @@ func (d *detector) observe(r Route, now time.Time) []Event {
 		Timestamp: now, Type: "change",
 		Gateway: r.Gateway, Interface: r.Interface, Metric: r.Metric,
 		PreviousGateway: prev.Gateway, PreviousInterface: prev.Interface,
+		SplitDefault: r.SplitDefault, PreviousSplitDefault: prev.SplitDefault,
 	}}
 
 	if d.flipCount <= 0 {
@@ -97,7 +112,7 @@ func (d *detector) observe(r Route, now time.Time) []Event {
 	if len(d.changes) == d.flipCount {
 		events = append(events, Event{
 			Timestamp: now, Type: "alert",
-			Gateway: r.Gateway, Interface: r.Interface,
+			Gateway: r.Gateway, Interface: r.Interface, SplitDefault: r.SplitDefault,
 			ChangesInWindow: len(d.changes), Window: d.flipWindow.String(),
 			Message: fmt.Sprintf("gateway flipped %d times in %s", len(d.changes), d.flipWindow),
 		})
@@ -238,6 +253,10 @@ func parseTextEvent(line string) (Event, bool) {
 			ev.PreviousGateway = value
 		case "previous_interface":
 			ev.PreviousInterface = value
+		case "split_default":
+			ev.SplitDefault = value == "true"
+		case "previous_split_default":
+			ev.PreviousSplitDefault = value == "true"
 		case "window":
 			ev.Window = value
 		}

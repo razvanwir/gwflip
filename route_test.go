@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 // 192.0.2.1 in little-endian hex: 01 02 00 C0 -> "010200C0"
 // 198.51.100.1 -> 01 64 33 C6 -> "016433C6"
@@ -103,5 +107,118 @@ func TestNameWindowsInterface(t *testing.T) {
 	r = nameWindowsInterface(Route{Gateway: "203.0.113.1", Interface: "203.0.113.10"}, ipconfigFixture)
 	if r.Interface != "203.0.113.10" {
 		t.Fatalf("got interface %q, want unchanged IP", r.Interface)
+	}
+}
+
+// Split-default fixtures: 203.0.113.1 in little-endian hex is
+// 01 71 00 CB -> "017100CB". The /1 mask 128.0.0.0 is "00000080",
+// and the 128.0.0.0 destination is also "00000080".
+const procSplitDefaultFixture = `Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT
+tun0 00000000 017100CB 0003 0 0 0 00000080 0 0 0
+tun0 00000080 017100CB 0003 0 0 50 00000080 0 0 0
+`
+
+func TestParseProcNetRouteSplitDefaultPair(t *testing.T) {
+	r, err := parseProcNetRoute(procSplitDefaultFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Metric is the higher of the two halves (0 and 50).
+	if r.Gateway != "203.0.113.1" || r.Interface != "tun0" || r.Metric != 50 || !r.SplitDefault {
+		t.Fatalf("got %+v, want split-default 203.0.113.1 via tun0 metric 50", r)
+	}
+}
+
+func TestParseProcNetRouteSingleSplitHalfIsNotDefault(t *testing.T) {
+	for _, content := range []string{
+		// Only 0.0.0.0/1.
+		"Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n" +
+			"tun0 00000000 017100CB 0003 0 0 0 00000080 0 0 0\n",
+		// Only 128.0.0.0/1.
+		"Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n" +
+			"tun0 00000080 017100CB 0003 0 0 0 00000080 0 0 0\n",
+		// Both halves, but different gateways: not one default route.
+		"Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n" +
+			"tun0 00000000 017100CB 0003 0 0 0 00000080 0 0 0\n" +
+			"tun0 00000080 010200C0 0003 0 0 0 00000080 0 0 0\n",
+		// Both halves, same gateway, different interfaces.
+		"Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n" +
+			"tun0 00000000 017100CB 0003 0 0 0 00000080 0 0 0\n" +
+			"eth0 00000080 017100CB 0003 0 0 0 00000080 0 0 0\n",
+	} {
+		if _, err := parseProcNetRoute(content); err != ErrNoDefaultRoute {
+			t.Fatalf("content %q: got err %v, want ErrNoDefaultRoute", content, err)
+		}
+	}
+}
+
+func TestParseProcNetRouteSplitDefaultBeatsClassic(t *testing.T) {
+	// Classic default has the lower metric, but /1 is a longer prefix
+	// match than /0, so traffic follows the split pair (VPN style).
+	content := "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n" +
+		"eth0 00000000 010200C0 0003 0 0 10 00000000 0 0 0\n" +
+		"tun0 00000000 017100CB 0003 0 0 600 00000080 0 0 0\n" +
+		"tun0 00000080 017100CB 0003 0 0 600 00000080 0 0 0\n"
+	r, err := parseProcNetRoute(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.SplitDefault || r.Gateway != "203.0.113.1" || r.Interface != "tun0" {
+		t.Fatalf("got %+v, want split-default via tun0", r)
+	}
+	// A lone half next to a classic default: classic still wins.
+	content = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n" +
+		"eth0 00000000 010200C0 0003 0 0 10 00000000 0 0 0\n" +
+		"tun0 00000000 017100CB 0003 0 0 0 00000080 0 0 0\n"
+	r, err = parseProcNetRoute(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.SplitDefault || r.Gateway != "192.0.2.1" || r.Interface != "eth0" {
+		t.Fatalf("got %+v, want classic default via eth0", r)
+	}
+}
+
+func TestParseWindowsRoutePrintSplitDefault(t *testing.T) {
+	content := `
+IPv4 Route Table
+===========================================================================
+Active Routes:
+Network Destination        Netmask          Gateway       Interface  Metric
+          0.0.0.0          0.0.0.0        192.0.2.1       192.0.2.10     25
+          0.0.0.0        128.0.0.0      203.0.113.1     203.0.113.10     35
+        128.0.0.0        128.0.0.0      203.0.113.1     203.0.113.10     35
+===========================================================================
+`
+	r, err := parseWindowsRoutePrint(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.SplitDefault || r.Gateway != "203.0.113.1" || r.Interface != "203.0.113.10" || r.Metric != 35 {
+		t.Fatalf("got %+v, want split-default 203.0.113.1 via 203.0.113.10 metric 35", r)
+	}
+
+	// One half alone is not a default route.
+	single := "Network Destination Netmask Gateway Interface Metric\n" +
+		"0.0.0.0 128.0.0.0 203.0.113.1 203.0.113.10 35\n"
+	if _, err := parseWindowsRoutePrint(single); err != ErrNoDefaultRoute {
+		t.Fatalf("single half: got err %v, want ErrNoDefaultRoute", err)
+	}
+}
+
+func TestRouteJSONSplitDefaultOmittedForClassic(t *testing.T) {
+	classic, err := json.Marshal(Route{Gateway: "192.0.2.1", Interface: "eth0", Metric: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(classic), "split_default") {
+		t.Fatalf("classic route JSON should be unchanged, got %s", classic)
+	}
+	split, err := json.Marshal(Route{Gateway: "203.0.113.1", Interface: "tun0", Metric: 0, SplitDefault: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(split), `"split_default":true`) {
+		t.Fatalf("split route JSON missing split_default, got %s", split)
 	}
 }

@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const version = "0.3.1"
+const version = "0.4.0"
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
@@ -111,7 +111,11 @@ func runOnce(args []string, stdout io.Writer) error {
 	if *format != "text" {
 		return fmt.Errorf("unknown format %q (text or json)", *format)
 	}
-	fmt.Fprintf(stdout, "gateway=%s interface=%s metric=%d\n", r.Gateway, r.Interface, r.Metric)
+	split := ""
+	if r.SplitDefault {
+		split = " split_default=true"
+	}
+	fmt.Fprintf(stdout, "gateway=%s interface=%s metric=%d%s\n", r.Gateway, r.Interface, r.Metric, split)
 	return nil
 }
 

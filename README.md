@@ -114,7 +114,22 @@ counts and `"gateways": []`.
 
 Notes:
 
-- A metric-only change is not a flip; gateway or interface must change.
+- Split-default VPN routes are recognised: a `0.0.0.0/1` +
+  `128.0.0.0/1` pair with the same gateway and interface counts as
+  the default route and is reported with `split_default=true`
+  appended in text output (for example
+  `gateway=203.0.113.1 interface=tun0 metric=0 split_default=true`)
+  and `"split_default":true` in JSON; a classic `0.0.0.0/0` keeps
+  the exact old output, with no extra field. One half of the pair
+  on its own is not a default route. If a complete pair and a
+  classic default coexist, the pair wins regardless of metric, as in
+  real routing (`/1` is a longer prefix match than `/0`); metric
+  decides only between candidates of the same kind, and a pair's
+  reported metric is the higher of its two halves. Switching
+  between classic and split-default is logged as a `change`, even
+  when gateway and interface stay the same.
+- A metric-only change is not a flip; gateway, interface, or the
+  classic/split-default shape must change.
 - If the default route disappears mid-watch, one `error` event is
   logged (not one per poll) and watching continues; when the route
   comes back, a `change` is logged if it differs from before.
@@ -126,10 +141,9 @@ Notes:
 
 ## Limits and known issues
 
-- IPv4 only, and only the main routing table's `0.0.0.0/0` route.
-  VPNs that install split-default routes (`0.0.0.0/1` +
-  `128.0.0.0/1`) instead of replacing the default are invisible to
-  gwflip, as are policy-routing tables. Known issue, not fixed yet.
+- IPv4 only, and only the main routing table. Policy-routing
+  tables (for example WireGuard's `wg-quick` rules) are invisible
+  to gwflip.
 - With several equal-metric default routes (ECMP), gwflip reports
   the first one; it does not model per-flow gateway selection.
 - On Windows, if `route print` has no default, the `ipconfig`
@@ -149,10 +163,10 @@ Notes:
 
 ## How it reads the route
 
-- **Linux:** parses `/proc/net/route`, picks the up default route
-  (`0.0.0.0/0`) with the lowest metric.
-- **Windows:** parses `route print -4` (lowest-metric `0.0.0.0/0`
-  route), then uses `ipconfig` to turn the outgoing interface IP into
+- **Linux:** parses `/proc/net/route`, picks the effective up
+  default route (classic or split-default, see Notes above).
+- **Windows:** parses `route print -4` (same selection), then uses
+  `ipconfig` to turn the outgoing interface IP into
   the adapter name. If `route print` has no default, it falls back to
   the first `ipconfig` adapter with a default gateway.
 

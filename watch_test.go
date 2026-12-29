@@ -212,3 +212,43 @@ func TestRunRejectsBadWatchAndExtraArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestDetectorClassicToSplitDefaultFlip(t *testing.T) {
+	d := newDetector(3, 5*time.Minute)
+	t0 := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	classic := Route{Gateway: "192.0.2.1", Interface: "eth0", Metric: 100}
+	// Same gateway/interface, only the route shape changes (VPN up):
+	// that is still a change, not silence.
+	split := classic
+	split.SplitDefault = true
+
+	events := d.observe(classic, t0)
+	if len(events) != 1 || events[0].Type != "initial" || events[0].SplitDefault {
+		t.Fatalf("initial: %+v", events)
+	}
+	if strings.Contains(events[0].Text(), "split_default") {
+		t.Fatalf("classic initial line should not mention split_default: %s", events[0].Text())
+	}
+	events = d.observe(split, t0.Add(time.Minute))
+	if len(events) != 1 || events[0].Type != "change" ||
+		!events[0].SplitDefault || events[0].PreviousSplitDefault {
+		t.Fatalf("classic->split should be a change: %+v", events)
+	}
+	if !strings.Contains(events[0].Text(), "split_default=true") {
+		t.Fatalf("split change line missing split_default=true: %s", events[0].Text())
+	}
+	// And back: split -> classic is a change too.
+	events = d.observe(classic, t0.Add(2*time.Minute))
+	if len(events) != 1 || events[0].Type != "change" ||
+		events[0].SplitDefault || !events[0].PreviousSplitDefault {
+		t.Fatalf("split->classic should be a change: %+v", events)
+	}
+	if !strings.Contains(events[0].Text(), "previous_split_default=true") {
+		t.Fatalf("change line missing previous_split_default=true: %s", events[0].Text())
+	}
+	// Text round-trip keeps the split flags for report.
+	parsed, ok := parseTextEvent(events[0].Text())
+	if !ok || parsed.SplitDefault || !parsed.PreviousSplitDefault {
+		t.Fatalf("text round-trip lost split flags: %+v ok=%v", parsed, ok)
+	}
+}
